@@ -2,7 +2,6 @@
 set -euo pipefail
 
 OPENWRT_DIR="${1:-$(pwd)}"
-HONK_CORE_BIN="${2:-}"
 
 if [ ! -d "$OPENWRT_DIR" ]; then
   echo "ERROR: OPENWRT_DIR does not exist: $OPENWRT_DIR" >&2
@@ -36,19 +35,8 @@ mkdir -p package/custom
 echo ">>> Cloning anothaDev/luci-theme-vantage..."
 git clone --depth=1 -b main https://github.com/anothaDev/luci-theme-vantage.git package/custom/luci-theme-vantage
 
-echo ">>> Cloning QiuSimons/luci-app-honk..."
-git clone --depth=1 https://github.com/QiuSimons/luci-app-honk.git package/custom/luci-app-honk
-if [ -n "$HONK_CORE_BIN" ]; then
-  if [ ! -f "$HONK_CORE_BIN" ]; then
-    echo "ERROR: HONK_CORE_BIN provided but not found: $HONK_CORE_BIN" >&2
-    exit 1
-  fi
-  mkdir -p package/custom/luci-app-honk/honk/files
-  cp -f "$HONK_CORE_BIN" package/custom/luci-app-honk/honk/files/honk-core.bin
-  chmod +x package/custom/luci-app-honk/honk/files/honk-core.bin
-  rm -f package/custom/luci-app-honk/honk/files/honk-core.bin.stamp
-  echo ">>> Prebuilt honk-core.bin staged into package/custom/luci-app-honk/honk/files/"
-fi
+echo ">>> Cloning kenzok8/openwrt-honk (honk + luci-app-honk with Doona)..."
+git clone --depth=1 -b main https://github.com/kenzok8/openwrt-honk.git package/custom/openwrt-honk
 
 echo ">>> Cloning vernesong/OpenClash (dev branch)..."
 OPENCLASH_TMP="$(mktemp -d)"

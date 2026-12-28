@@ -47,7 +47,7 @@
 
 | 功能类别 | `cudy-tr3000-112m` | `rax3000m-emmc` / `netcore-n60-pro-512m` / `clx-s20p` |
 | --- | :---: | :---: |
-| **Honk** (`luci-app-honk` + 内核 BTF/eBPF) | ✅ | ✅ |
+| **Honk** (`honk` + `luci-app-honk` 内置 Doona 面板 + 内核 BTF/eBPF) | ✅ | ✅ |
 | **OpenClash** (`luci-app-openclash` 内置 Mihomo 核心) | ❌ | ✅ |
 | **MTK WiFi 管理与 HNAT 加速** (`mtwifi-cfg` / `turboacc-mtk`) | ✅ | ✅ |
 | **TTYD 网页终端 & UPnP** | ✅ | ✅ |
@@ -69,4 +69,4 @@
 2. 参数说明：
    - `device`：选择 `all`（并行编译全部 4 台）或指定单台设备。
    - `publish_release`：默认开启，编译成功后按 `<device>-<YYYYMMDD-HHMM>` 标签分别发布 GitHub Release，并自动清理旧 Release，**每台设备仅保留最新 5 个版本**（不会删除工具链缓存 `toolchain-cache`）。
-3. 仓库通过 `prepare-honk` 与 `prepare-toolchain` 两个前置任务分别缓存 `honk-core` 与 Filogic 交叉编译工具链，多机型并行构建时可直接复用。
+3. 仓库通过 `prepare-toolchain` 前置任务缓存包含 BTF (`dwarves`) 支持的 Filogic 交叉编译工具链，多机型并行构建时可直接复用；`honk` 与 `luci-app-honk`（含 Doona 面板）直接拉取 `kenzok8/openwrt-honk` 预编译资产，无需在 CI 中另行编译核心。

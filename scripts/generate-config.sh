@@ -79,7 +79,7 @@ echo '# CONFIG_LUCI_LANG_zh_Hans is not set' >> .config
 
 sed -i -E 's/^(CONFIG_PACKAGE_luci-i18n-[a-zA-Z0-9_-]+-zh-cn)=(y|m)/# \1 is not set/' .config
 
-KEEP_I18N_REQUIRED="base firewall package-manager ttyd upnp mtwifi-cfg turboacc-mtk honk vantage-theme"
+KEEP_I18N_REQUIRED="base firewall package-manager ttyd upnp mtwifi-cfg turboacc-mtk vantage-theme"
 if [ "$USE_FULL" -eq 1 ]; then
   KEEP_I18N_REQUIRED="$KEEP_I18N_REQUIRED tailscale-community bandix lucky"
 fi
@@ -136,8 +136,19 @@ require_disabled() {
 # 通用关键开关
 require_enabled CONFIG_USE_APK
 require_enabled CONFIG_KERNEL_DEBUG_INFO_BTF
+require_enabled CONFIG_KERNEL_CGROUPS
+require_enabled CONFIG_KERNEL_CGROUP_BPF
+require_enabled CONFIG_KERNEL_NET_NS
+require_enabled CONFIG_KERNEL_FUNCTION_TRACER
+require_enabled CONFIG_KERNEL_DYNAMIC_FTRACE
 require_enabled CONFIG_PACKAGE_honk
 require_enabled CONFIG_PACKAGE_luci-app-honk
+require_enabled CONFIG_PACKAGE_kmod-sched-core
+require_enabled CONFIG_PACKAGE_kmod-sched-bpf
+require_enabled CONFIG_PACKAGE_kmod-veth
+require_enabled CONFIG_PACKAGE_kmod-nft-queue
+require_enabled CONFIG_PACKAGE_v2ray-geoip
+require_enabled CONFIG_PACKAGE_v2ray-geosite
 require_enabled CONFIG_PACKAGE_luci-theme-vantage
 require_enabled CONFIG_PACKAGE_luci-app-ttyd
 require_enabled CONFIG_PACKAGE_luci-app-upnp

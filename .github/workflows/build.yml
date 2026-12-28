@@ -61,79 +61,6 @@ jobs:
           echo "Target matrix: $MATRIX"
           echo "Upstream commit: $SOURCE_SHA"
 
-  prepare-honk:
-    name: Prepare honk-core (aarch64)
-    runs-on: ubuntu-24.04
-    outputs:
-      honk_src_version: ${{ steps.meta.outputs.honk_src_version }}
-    steps:
-      - name: Clone luci-app-honk & resolve pins
-        id: meta
-        run: |
-          set -euo pipefail
-          git clone --depth=1 https://github.com/QiuSimons/luci-app-honk.git "$GITHUB_WORKSPACE/luci-app-honk"
-          eval "$("$GITHUB_WORKSPACE/luci-app-honk/honk/honk_toolchain.sh")"
-          {
-            echo "honk_src_version=$HONK_SRC_VERSION"
-            echo "bpf_linker_version=$BPF_LINKER_VERSION"
-            echo "bpf_linker_sha256=$BPF_LINKER_SHA256"
-            echo "zig_version=$ZIG_VERSION"
-          } >> "$GITHUB_OUTPUT"
-          echo "HONK_SRC_VERSION=$HONK_SRC_VERSION"
-
-      - name: Restore honk-core cache
-        id: honk-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: honk-out
-          key: honk-core-aarch64-${{ steps.meta.outputs.honk_src_version }}
-
-      - name: Build honk-core when cache misses
-        if: steps.honk-cache.outputs.cache-hit != 'true'
-        env:
-          DEBIAN_FRONTEND: noninteractive
-          BPF_LINKER_VERSION: ${{ steps.meta.outputs.bpf_linker_version }}
-          BPF_LINKER_SHA256: ${{ steps.meta.outputs.bpf_linker_sha256 }}
-          ZIG_VERSION: ${{ steps.meta.outputs.zig_version }}
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            clang llvm libbpf-dev cmake libclang-dev zstd \
-            make perl file binutils git curl xz-utils pkg-config ca-certificates
-
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
-          . "$HOME/.cargo/env"
-
-          curl -fsSL -o /tmp/bpf-linker.tar.zst \
-            "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          echo "${BPF_LINKER_SHA256}  /tmp/bpf-linker.tar.zst" | sha256sum -c -
-          sudo tar --zstd -xf /tmp/bpf-linker.tar.zst -C /usr/local/bin
-
-          curl -fsSL -o /tmp/zig.tar.xz \
-            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
-          sudo tar -xJf /tmp/zig.tar.xz -C /usr/local
-          sudo ln -sf "/usr/local/zig-x86_64-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig
-
-          mkdir -p honk-out
-          cd "$GITHUB_WORKSPACE/luci-app-honk"
-          ./honk/build_honk_core.sh aarch64 "$GITHUB_WORKSPACE/honk-out/honk-core.bin"
-
-      - name: Save honk-core cache
-        if: steps.honk-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: honk-out
-          key: honk-core-aarch64-${{ steps.meta.outputs.honk_src_version }}
-
-      - name: Upload honk-core artifact
-        uses: actions/upload-artifact@v5
-        with:
-          name: honk-core-aarch64
-          path: honk-out/honk-core.bin
-          if-no-files-found: error
-          retention-days: 1
-
   prepare-toolchain:
     name: Prepare Filogic Toolchain
     needs: resolve-matrix
@@ -160,7 +87,7 @@ jobs:
           TOOLS_HASH="$(find tools toolchain -type f \( -name "Makefile" -o -name "*.mk" \) \
             -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -d' ' -f1)"
           CACHE_PREFIX="toolchain-mediatek-filogic"
-          CACHE_KEY="${CACHE_PREFIX}-${TOOLS_HASH:0:16}"
+          CACHE_KEY="${CACHE_PREFIX}-btf-${TOOLS_HASH:0:16}"
           echo "CACHE_KEY=$CACHE_KEY" >> "$GITHUB_OUTPUT"
           echo "CACHE_PREFIX=$CACHE_PREFIX" >> "$GITHUB_OUTPUT"
           echo "Toolchain cache key: $CACHE_KEY"
@@ -219,6 +146,12 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cp defconfig/mt7981-ax3000.config .config
+          # 开启内核 BTF 以触发 select DWARVES，确保工具链缓存自带 pahole
+          cat <<'EOF' >> .config
+          CONFIG_KERNEL_DEBUG_INFO=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          EOF
           make defconfig
 
           make tools/install -j"$(nproc)" || make tools/install -j1 V=s
@@ -280,7 +213,7 @@ jobs:
 
   build:
     name: Build (${{ matrix.device }})
-    needs: [resolve-matrix, prepare-honk, prepare-toolchain]
+    needs: [resolve-matrix, prepare-toolchain]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -319,12 +252,6 @@ jobs:
           sudo mkdir -p /workdir
           sudo chown "$USER":"$USER" /workdir
 
-      - name: Download prebuilt honk-core
-        uses: actions/download-artifact@v5
-        with:
-          name: honk-core-aarch64
-          path: honk-artifact
-
       - name: Clone ImmortalWrt source (pinned commit)
         run: |
           set -euo pipefail
@@ -336,7 +263,7 @@ jobs:
       - name: Prepare feeds & third-party packages
         run: |
           chmod +x scripts/*.sh scripts/*.py files/etc/uci-defaults/*
-          ./scripts/prepare-feeds.sh /workdir/openwrt "$GITHUB_WORKSPACE/honk-artifact/honk-core.bin"
+          ./scripts/prepare-feeds.sh /workdir/openwrt
 
       - name: Apply MeekuWrt source patches
         run: |
