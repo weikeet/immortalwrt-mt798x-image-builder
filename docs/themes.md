@@ -65,18 +65,23 @@
 
 ## 三、本仓库默认主题集成方式
 
-当前固件已通过以下位置将默认主题配置为 **`luci-theme-vantage`**：
+当前固件已通过以下位置将默认主题由早期的 **Argon**（`luci-theme-argon`）切换为 **`luci-theme-vantage`**：
 
-1. [scripts/prepare-feeds.sh](../scripts/prepare-feeds.sh)：清理可能冲突的 feed 目录后，将 `anothaDev/luci-theme-vantage` 克隆到 `package/custom/luci-theme-vantage`。
-2. [scripts/patch-source.py](../scripts/patch-source.py)：在 `patch_default_theme()` 中将 `feeds/luci/collections/luci-light/Makefile` 的默认依赖从 `+luci-theme-bootstrap` 替换为 `+luci-theme-vantage`，避免 `luci` 强制拉回 `luci-theme-bootstrap`。
+1. [scripts/prepare-feeds.sh](../scripts/prepare-feeds.sh)：清理可能冲突的 4 个 feed 目录（`luci-theme-vantage`、`luci-app-vantage`、`luci-app-vantage-aps`、`luci-app-vantage-traffic`）后，将 `anothaDev/luci-theme-vantage` 克隆到 `package/custom/luci-theme-vantage`。
+2. [scripts/patch-source.py](../scripts/patch-source.py)：在 `patch_default_theme()` 中将 `feeds/luci/collections/luci-light/Makefile` 的默认依赖从上游 `+luci-theme-bootstrap` 替换为 `+luci-theme-vantage`，并将描述文案 `default Bootstrap theme` 替换为 `Vantage theme`，避免 `luci` 强制拉回 `luci-theme-bootstrap`。
 3. [configs/common.config](../configs/common.config)：启用 `CONFIG_PACKAGE_luci-theme-vantage=y`，并显式禁用 `luci-theme-argon`、`luci-theme-bootstrap`、`luci-theme-bootstrap-mod`。
-4. [scripts/generate-config.sh](../scripts/generate-config.sh)：剥离上游 defconfig 自带的 `luci-theme-argon` / `luci-theme-bootstrap`，在中文语言包白名单中强制保留 `vantage-theme`（即 `luci-i18n-vantage-theme-zh-cn`），并将 `vantage`、`vantage-aps`、`vantage-traffic` 列入可选保留项，最后校验主题启用与禁用断言。
+4. [scripts/generate-config.sh](../scripts/generate-config.sh)：剥离上游 defconfig 自带的 `luci-theme-argon` / `luci-theme-bootstrap`，在中文语言包白名单中强制保留 `vantage-theme`（即 `luci-i18n-vantage-theme-zh-cn`），并将 `vantage`、`vantage-aps`、`vantage-traffic` 列入 `KEEP_I18N_OPTIONAL`，最后通过末尾的 `require_enabled` / `require_disabled` 断言校验已启用 `CONFIG_PACKAGE_luci-theme-vantage` 且禁用 `CONFIG_PACKAGE_luci-theme-argon` 与 `CONFIG_PACKAGE_luci-theme-bootstrap`。
 5. [files/etc/uci-defaults/99-meekuwrt-defaults](../files/etc/uci-defaults/99-meekuwrt-defaults)：首次开机脚本强制设置 `luci.main.lang='zh_cn'` 与 `luci.main.mediaurlbase='/luci-static/vantage'`。
 
-> **扩展提示**：如需同时把 Vantage 实时仪表盘也打进固件，只需在 [configs/common.config](../configs/common.config) 追加 `CONFIG_PACKAGE_luci-app-vantage=y`（对应的中文包 `luci-i18n-vantage-zh-cn` 已被 `generate-config.sh` 自动纳入可选保留白名单）。
+> **已验证状态**：`luci-theme-vantage` 已在全部 4 台设备上通过 GitHub Actions 实测编译并发布 Release（提交 `418c40c` 后经 Run `45465662711` 与 `45506023758` 全部通过，详情见 [architecture-and-decisions.md](architecture-and-decisions.md)）。其余 3 款候选主题（`7Dollar` / `Mono` / `Aeris`）目前仅完成文档调研，**尚未在本仓库 CI 中实际验证编译兼容性**。
+
+> **扩展提示**：如需把 Vantage 实时仪表盘或附加包打进固件，可在 [configs/common.config](../configs/common.config) 按需追加 `CONFIG_PACKAGE_luci-app-vantage=y`、`CONFIG_PACKAGE_luci-app-vantage-aps=y` 或 `CONFIG_PACKAGE_luci-app-vantage-traffic=y`——三者对应的简体中文包均已加入 [scripts/generate-config.sh](../scripts/generate-config.sh) 的 `KEEP_I18N_OPTIONAL` 白名单。
+
+> **保留配置升级提示**：`uci-defaults` 脚本仅在首次启动或重置配置后执行；若用户跨版本**保留配置**升级（例如从早期 Argon 固件升级到 Vantage 固件），已有的 `luci.main.mediaurlbase` 不会被自动覆盖，需在 LuCI「系统 → 系统 → 语言和界面」中手动切换主题，或在 SSH 中执行 `uci set luci.main.mediaurlbase='/luci-static/vantage' && uci commit luci`。
 
 ### 如需切换到其他候选主题
 
-1. 将 [scripts/prepare-feeds.sh](../scripts/prepare-feeds.sh) 中克隆的仓库替换为目标主题仓库。
-2. 同步修改 [scripts/patch-source.py](../scripts/patch-source.py)、[configs/common.config](../configs/common.config)、[scripts/generate-config.sh](../scripts/generate-config.sh) 中的包名（`luci-theme-7dollar` / `luci-theme-mono` / `luci-theme-aeris`）及中文包白名单（如使用无独立语言包的主题可移除对应项）。
-3. 更新 [files/etc/uci-defaults/99-meekuwrt-defaults](../files/etc/uci-defaults/99-meekuwrt-defaults) 中的 `luci.main.mediaurlbase` 为上表对应的路径。
+1. 将 [scripts/prepare-feeds.sh](../scripts/prepare-feeds.sh) 中清理的 4 个 `vantage` 冲突目录及克隆仓库替换为目标主题对应的目录与仓库。
+2. 同步修改 [scripts/patch-source.py](../scripts/patch-source.py) 中 `patch_default_theme()` 的替换目标（注意该方法仍以上游 `+luci-theme-bootstrap` 与 `default Bootstrap theme` 作为替换锚点，如需切回 `luci-theme-argon` 等旧主题同样需调整此处）。
+3. 同步更新 [configs/common.config](../configs/common.config) 的启禁用项、[scripts/generate-config.sh](../scripts/generate-config.sh) 中的中文包白名单（如使用无独立语言包的主题可移除对应项），以及脚本末尾的 `require_enabled` / `require_disabled` 断言。
+4. 更新 [files/etc/uci-defaults/99-meekuwrt-defaults](../files/etc/uci-defaults/99-meekuwrt-defaults) 中的 `luci.main.mediaurlbase` 为上表对应的路径。

@@ -17,11 +17,20 @@
 
 ---
 
+## 文档导航
+
+- [docs/architecture-and-decisions.md](docs/architecture-and-decisions.md)：架构选型、CI/缓存机制（含 BTF 工具链硬化）、踩坑排障与演进记录
+- [docs/devices-and-flashing.md](docs/devices-and-flashing.md)：4 款设备硬件规格、分区/DTS 定制细节、FM350-GL 集成、刷机防砖与实机核对命令
+- [docs/themes.md](docs/themes.md)：候选主题（Vantage / 7Dollar / Mono / Aeris）调研对比与切换指南
+- [docs/reference-repos-analysis.md](docs/reference-repos-analysis.md)：4 个 MT798x 参考仓库构建流程对比与 MeekuWrt 借鉴/取舍总结
+
+---
+
 ## 二、支持设备与 U-Boot / 分区布局对照
 
 | 机型代号 | 设备型号 | 硬件规格 | 推荐 U-Boot / 分区方案 | 核心产物文件 |
 | --- | --- | --- | --- | --- |
-| `cudy-tr3000-112m` | **Cudy TR3000** | MT7981B<br>512MB RAM / 128MB Flash | 三分区 DHCP U-Boot 112M 布局（NMBM） | `*cudy_tr3000-v1-mtkuboot-squashfs-sysupgrade.bin` |
+| `cudy-tr3000-112m` | **Cudy TR3000** | MT7981B<br>512MB RAM / 128MB SPI-NAND | 三分区 DHCP U-Boot 112M 布局（NMBM，不生成独立 `initramfs`） | `*cudy_tr3000-v1-mtkuboot-squashfs-sysupgrade.bin` |
 | `rax3000m-emmc` | **CMCC RAX3000M eMMC** | MT7981B<br>512MB RAM / 64GB eMMC | **官方 25.12 统一布局**（`.itb` + `rootfs=512M`） | `*cmcc_rax3000m-squashfs-sysupgrade.itb`<br>`*initramfs-recovery.itb`<br>`*emmc-gpt.bin` / `emmc-preloader.bin` / `emmc-bl31-uboot.fip` |
 | `netcore-n60-pro-512m` | **磊科 N60 Pro (硬改)** | MT7986A<br>2GB RAM / 512MB SPI-NAND | **U-Boot2025-WildEdition (移除 NMBM)** + 506.5MB 全量 UBI | `*netcore_n60-pro-512m-squashfs-sysupgrade.itb`<br>`*initramfs-recovery.itb`<br>`*preloader.bin` / `bl31-uboot.fip` |
 | `clx-s20p` | **超级路由 CLX-S20P** | MT7986A<br>2GB RAM / 128GB eMMC | eMMC GPT 布局（`rootfs=512M`，兼容 `supergateway,s20p`） | `*clx_s20p-squashfs-sysupgrade.bin`<br>`*clx_s20p-initramfs-kernel.bin` |
@@ -55,7 +64,7 @@
 | **Bandix 流量监控** (`luci-app-bandix`) | ❌ | ✅ |
 | **Lucky** (`luci-app-lucky`) | ❌ | ✅ |
 | **USB 4G/5G 模组驱动与 FM350-GL 管理** (`luci-app-fm350` + `RNDIS`/`QMI`/`NCM`/`MBIM`/`3G`) | ✅ | ❌ |
-| **Docker / Samba / KSMBD** | ❌ | ❌ |
+| **Docker / Samba / KSMBD** | ❌ | ❌（`rax3000m-emmc` / `clx-s20p` 仅内置常用磁盘/分区工具，不自动挂载 `/opt`） |
 
 ### OpenClash 与 Honk 共存提示
 - 3 款高容量机型同时预装了 **Honk** 与 **OpenClash**，但运行时**请只启用其中之一**，避免同时劫持 DNS 与流量规则产生冲突。
@@ -69,4 +78,5 @@
 2. 参数说明：
    - `device`：选择 `all`（并行编译全部 4 台）或指定单台设备。
    - `publish_release`：默认开启，编译成功后按 `<device>-<YYYYMMDD-HHMM>` 标签分别发布 GitHub Release，并自动清理旧 Release，**每台设备仅保留最新 5 个版本**（不会删除工具链缓存 `toolchain-cache`）。
-3. 仓库通过 `prepare-toolchain` 前置任务缓存包含 BTF (`dwarves`) 支持的 Filogic 交叉编译工具链，多机型并行构建时可直接复用；`honk` 与 `luci-app-honk`（含 Doona 面板）直接拉取 `kenzok8/openwrt-honk` 预编译资产，无需在 CI 中另行编译核心。
+3. 流水线通过 `resolve-matrix` 锁定单次上游 commit SHA，构建环境配置 **12GB Swap** 并在编译失败时依次降级为 `-j4 V=s` / `-j1 V=s`；每次构建除 Release 外还会上传保留 7 天的 Workflow Artifact（含 `SHA256SUMS`、`build.config`、`profiles.json`）。
+4. `prepare-toolchain` 前置任务缓存包含 BTF（`dwarves` / `pahole`）支持的 Filogic 交叉编译工具链（`-btf-` 缓存键，并校验 `CONFIG_DWARVES=y` 与 `pahole --version`），配合 `scripts/generate-config.sh` 关键开关断言防止回归；`honk` 与内置 Doona 面板的 `luci-app-honk` 由 `scripts/prepare-feeds.sh` 克隆 `kenzok8/openwrt-honk` 至 `package/custom/openwrt-honk` 引入参与构建。
