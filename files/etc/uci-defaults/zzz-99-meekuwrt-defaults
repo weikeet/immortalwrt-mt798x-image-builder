@@ -1,0 +1,23 @@
+#!/bin/sh
+
+changed=0
+
+CUR_LANG="$(uci -q get luci.main.lang || true)"
+if [ -z "$CUR_LANG" ] || [ "$CUR_LANG" = "auto" ]; then
+	uci -q set luci.main.lang='zh_cn'
+	changed=1
+fi
+
+if [ -d /www/luci-static/vantage ]; then
+	CUR_THEME="$(uci -q get luci.main.mediaurlbase || true)"
+	if [ -z "$CUR_THEME" ] || [ ! -d "/www${CUR_THEME}" ]; then
+		uci -q set luci.main.mediaurlbase='/luci-static/vantage'
+		changed=1
+	fi
+fi
+
+if [ "$changed" -eq 1 ]; then
+	uci -q commit luci
+fi
+
+exit 0

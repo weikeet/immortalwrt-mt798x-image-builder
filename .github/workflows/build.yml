@@ -21,8 +21,11 @@ on:
         default: true
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ inputs.device }}"
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -32,16 +35,24 @@ env:
 
 jobs:
   resolve-matrix:
-    name: Resolve Matrix & Source Commit
+    name: Resolve Matrix & Source Commits
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
+      build_timestamp: ${{ steps.resolve.outputs.build_timestamp }}
+      vantage_sha: ${{ steps.resolve.outputs.vantage_sha }}
+      honk_sha: ${{ steps.resolve.outputs.honk_sha }}
+      openclash_sha: ${{ steps.resolve.outputs.openclash_sha }}
+      bandix_sha: ${{ steps.resolve.outputs.bandix_sha }}
+      luci_bandix_sha: ${{ steps.resolve.outputs.luci_bandix_sha }}
+      lucky_sha: ${{ steps.resolve.outputs.lucky_sha }}
+      fm350_sha: ${{ steps.resolve.outputs.fm350_sha }}
     steps:
-      - name: Resolve target devices and latest upstream commit
+      - name: Resolve target devices and pinned commits
         id: resolve
         env:
-          INPUT_DEVICE: ${{ github.event.inputs.device }}
+          INPUT_DEVICE: ${{ inputs.device }}
         run: |
           set -euo pipefail
           if [ "$INPUT_DEVICE" = "all" ]; then
@@ -50,22 +61,53 @@ jobs:
             MATRIX="[\"${INPUT_DEVICE}\"]"
           fi
 
-          SOURCE_SHA="$(git ls-remote "$REPO_URL" "refs/heads/${REPO_BRANCH}" | awk '{print $1}' | head -n 1)"
-          if [ -z "$SOURCE_SHA" ]; then
-            echo "ERROR: failed to resolve SHA for ${REPO_URL} refs/heads/${REPO_BRANCH}" >&2
-            exit 1
-          fi
+          resolve_sha() {
+            local url="$1"
+            local branch="$2"
+            local sha
+            sha="$(git ls-remote "$url" "refs/heads/${branch}" | awk '{print $1}' | head -n 1)"
+            if [ -z "$sha" ]; then
+              echo "ERROR: failed to resolve SHA for ${url} refs/heads/${branch}" >&2
+              exit 1
+            fi
+            printf '%s\n' "$sha"
+          }
 
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          BUILD_TIMESTAMP="$(date +'%Y%m%d-%H%M%S')"
+          SOURCE_SHA="$(resolve_sha "$REPO_URL" "$REPO_BRANCH")"
+          VANTAGE_SHA="$(resolve_sha "https://github.com/anothaDev/luci-theme-vantage.git" "main")"
+          HONK_SHA="$(resolve_sha "https://github.com/kenzok8/openwrt-honk.git" "main")"
+          OPENCLASH_SHA="$(resolve_sha "https://github.com/vernesong/OpenClash.git" "dev")"
+          BANDIX_SHA="$(resolve_sha "https://github.com/timsaya/openwrt-bandix.git" "main")"
+          LUCI_BANDIX_SHA="$(resolve_sha "https://github.com/timsaya/luci-app-bandix.git" "main")"
+          LUCKY_SHA="$(resolve_sha "https://github.com/gdy666/luci-app-lucky.git" "main")"
+          FM350_SHA="$(resolve_sha "https://github.com/LianXia233/luci-app-fm350.git" "main")"
+
+          {
+            echo "matrix=$MATRIX"
+            echo "build_timestamp=$BUILD_TIMESTAMP"
+            echo "source_sha=$SOURCE_SHA"
+            echo "vantage_sha=$VANTAGE_SHA"
+            echo "honk_sha=$HONK_SHA"
+            echo "openclash_sha=$OPENCLASH_SHA"
+            echo "bandix_sha=$BANDIX_SHA"
+            echo "luci_bandix_sha=$LUCI_BANDIX_SHA"
+            echo "lucky_sha=$LUCKY_SHA"
+            echo "fm350_sha=$FM350_SHA"
+          } >> "$GITHUB_OUTPUT"
+
           echo "Target matrix: $MATRIX"
+          echo "Build timestamp: $BUILD_TIMESTAMP"
           echo "Upstream commit: $SOURCE_SHA"
+          echo "Pinned plugins: vantage=${VANTAGE_SHA:0:12} honk=${HONK_SHA:0:12} openclash=${OPENCLASH_SHA:0:12} bandix=${BANDIX_SHA:0:12} luci-bandix=${LUCI_BANDIX_SHA:0:12} lucky=${LUCKY_SHA:0:12} fm350=${FM350_SHA:0:12}"
 
   prepare-toolchain:
     name: Prepare Filogic Toolchain
     needs: resolve-matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    permissions:
+      contents: write
     outputs:
       cache_key: ${{ steps.cache-key.outputs.CACHE_KEY }}
     steps:
@@ -84,8 +126,10 @@ jobs:
         working-directory: /workdir/openwrt
         run: |
           set -euo pipefail
-          TOOLS_HASH="$(find tools toolchain -type f \( -name "Makefile" -o -name "*.mk" \) \
-            -exec md5sum {} + 2>/dev/null | sort | md5sum | cut -d' ' -f1)"
+          TOOLS_HASH="$({
+            find tools toolchain -type f \( -name "Makefile" -o -name "*.mk" -o -name "Config.in" -o -path "*/patches/*" \)
+            [ -f include/toolchain-build.mk ] && printf '%s\n' include/toolchain-build.mk
+          } | LC_ALL=C sort -u | tr '\n' '\0' | xargs -0 -r md5sum | LC_ALL=C sort | md5sum | cut -d' ' -f1)"
           CACHE_PREFIX="toolchain-mediatek-filogic"
           CACHE_KEY="${CACHE_PREFIX}-btf-${TOOLS_HASH:0:16}"
           echo "CACHE_KEY=$CACHE_KEY" >> "$GITHUB_OUTPUT"
@@ -116,8 +160,17 @@ jobs:
             exit 0
           fi
           if gh release view toolchain-cache --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx "$ASSET_NAME"; then
+            if ! command -v unzstd >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends zstd
+            fi
             gh release download toolchain-cache --repo "$GITHUB_REPOSITORY" -p "$ASSET_NAME" -D .
-            tar -I unzstd -xf "$ASSET_NAME"
+            if ! tar -I unzstd -xf "$ASSET_NAME"; then
+              echo "WARNING: failed to extract ${ASSET_NAME}, cleaning partial staging_dir..." >&2
+              rm -rf staging_dir/host* staging_dir/tool* "$ASSET_NAME"
+              echo "restored=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             rm -f "$ASSET_NAME"
             echo "restored=true" >> "$GITHUB_OUTPUT"
           else
@@ -140,19 +193,26 @@ jobs:
           sudo -E apt-get -yqq update
           sudo -E apt-get -yqq install clang llvm dwarves build-essential \
             libssl-dev libelf-dev bc flex bison python3 xz-utils tar zstd
-          sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+          curl -fsSL --retry 3 -o /tmp/init_build_env.sh \
+            https://build-scripts.immortalwrt.org/init_build_environment.sh
+          sudo bash /tmp/init_build_env.sh
+          rm -f /tmp/init_build_env.sh
           sudo -E apt-get -yqq clean
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cp defconfig/mt7981-ax3000.config .config
-          # 开启内核 BTF 以触发 select DWARVES，确保工具链缓存自带 pahole
+          # 显式对齐 APK / 禁 ccache，并开启内核 BTF 触发 select DWARVES，确保缓存自带 host apk 与 pahole
           cat <<'EOF' >> .config
+          CONFIG_USE_APK=y
+          # CONFIG_CCACHE is not set
           CONFIG_KERNEL_DEBUG_INFO=y
           # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
           EOF
           make defconfig
+          grep -qx 'CONFIG_USE_APK=y' .config
+          ! grep -qE '^CONFIG_CCACHE=(y|m)$' .config
           grep -qx 'CONFIG_DWARVES=y' .config
 
           make tools/install -j"$(nproc)" || make tools/install -j1 V=s
@@ -218,6 +278,8 @@ jobs:
     needs: [resolve-matrix, prepare-toolchain]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -225,6 +287,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Free disk space & install build environment
         env:
@@ -237,16 +301,32 @@ jobs:
 
           sudo swapoff -a || true
           sudo rm -f /mnt/swapfile
-          sudo fallocate -l 12G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
+          AVAIL_MB="$(df -BM --output=avail /mnt | tail -n 1 | tr -dc '0-9')"
+          echo "Available space on /mnt: ${AVAIL_MB:-0} MiB"
+          SWAP_GB=0
+          if [ "${AVAIL_MB:-0}" -gt 16384 ]; then
+            SWAP_GB=12
+          elif [ "${AVAIL_MB:-0}" -gt 4096 ]; then
+            SWAP_GB="$(( (AVAIL_MB - 2048) / 1024 ))"
+          fi
+          if [ "$SWAP_GB" -ge 2 ]; then
+            echo "Allocating ${SWAP_GB}G swapfile on /mnt/swapfile..."
+            sudo fallocate -l "${SWAP_GB}G" /mnt/swapfile
+            sudo chmod 600 /mnt/swapfile
+            sudo mkswap /mnt/swapfile
+            sudo swapon /mnt/swapfile
+          else
+            echo "Skipping swapfile allocation due to limited /mnt space (${AVAIL_MB:-0} MiB)."
+          fi
 
           sudo -E apt-get -yqq purge firefox snapd || true
           sudo -E apt-get -yqq update
           sudo -E apt-get -yqq install clang llvm dwarves build-essential \
-            libssl-dev libelf-dev bc flex bison python3 xz-utils tar dos2unix zstd
-          sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+            libssl-dev libelf-dev bc flex bison python3 xz-utils tar zstd
+          curl -fsSL --retry 3 -o /tmp/init_build_env.sh \
+            https://build-scripts.immortalwrt.org/init_build_environment.sh
+          sudo bash /tmp/init_build_env.sh
+          rm -f /tmp/init_build_env.sh
           sudo -E apt-get -yqq autoremove --purge
           sudo -E apt-get -yqq clean
           sudo -E timedatectl set-timezone "$TZ"
@@ -263,9 +343,18 @@ jobs:
           git -C /workdir/openwrt checkout -q FETCH_HEAD
 
       - name: Prepare feeds & third-party packages
+        env:
+          VANTAGE_SHA: ${{ needs.resolve-matrix.outputs.vantage_sha }}
+          HONK_SHA: ${{ needs.resolve-matrix.outputs.honk_sha }}
+          OPENCLASH_SHA: ${{ needs.resolve-matrix.outputs.openclash_sha }}
+          BANDIX_SHA: ${{ needs.resolve-matrix.outputs.bandix_sha }}
+          LUCI_BANDIX_SHA: ${{ needs.resolve-matrix.outputs.luci_bandix_sha }}
+          LUCKY_SHA: ${{ needs.resolve-matrix.outputs.lucky_sha }}
+          FM350_SHA: ${{ needs.resolve-matrix.outputs.fm350_sha }}
         run: |
+          set -euo pipefail
           chmod +x scripts/*.sh scripts/*.py files/etc/uci-defaults/*
-          ./scripts/prepare-feeds.sh /workdir/openwrt
+          ./scripts/prepare-feeds.sh /workdir/openwrt "${{ matrix.device }}"
 
       - name: Apply MeekuWrt source patches
         run: |
@@ -301,14 +390,20 @@ jobs:
       - name: Skip toolchain rebuild in top Makefile
         working-directory: /workdir/openwrt
         run: |
-          sed -i 's/ $(tool.*\/stamp-compile)//' Makefile
+          set -euo pipefail
+          grep -qE '\$\((tools|toolchain)/stamp-compile\)' Makefile
+          sed -i -E 's/[ \t]+\$\((tools|toolchain)\/stamp-compile\)//g' Makefile
+          if grep -qE '\$\((tools|toolchain)/stamp-compile\)' Makefile; then
+            echo "ERROR: failed to remove tools/toolchain stamp-compile from Makefile" >&2
+            exit 1
+          fi
 
       - name: Restore source downloads cache
         id: dl-cache
         uses: actions/cache/restore@v5
         with:
           path: /workdir/openwrt/dl
-          key: dl-${{ matrix.device }}-${{ hashFiles('configs/**', 'scripts/**') }}
+          key: dl-${{ matrix.device }}-${{ hashFiles('configs/**', 'scripts/prepare-feeds.sh', 'scripts/generate-config.sh') }}
           restore-keys: |
             dl-${{ matrix.device }}-
             dl-
@@ -318,8 +413,17 @@ jobs:
         run: |
           set -euo pipefail
           make download -j8 || make download -j1 V=s
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
+          SMALL_FILES="$(find dl -type f -size -1024c)"
+          if [ -n "$SMALL_FILES" ]; then
+            echo "Removing suspicious small files (<1024c) in dl/:"
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              ls -l "$f"
+              rm -f "$f"
+            done <<< "$SMALL_FILES"
+            echo "Re-running make download to recover deleted files..."
+            make download -j1 V=s
+          fi
 
       - name: Save source downloads cache
         if: steps.dl-cache.outputs.cache-hit != 'true'
@@ -333,6 +437,11 @@ jobs:
         id: rust-fm350
         run: |
           set -euo pipefail
+          CARGO_LOCK="/workdir/openwrt/package/custom/luci-app-fm350/rust/Cargo.lock"
+          if [ ! -f "$CARGO_LOCK" ]; then
+            echo "ERROR: expected Cargo.lock not found: $CARGO_LOCK" >&2
+            exit 1
+          fi
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
@@ -342,7 +451,7 @@ jobs:
           rustup default stable
           rustup target add aarch64-unknown-linux-musl
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          LOCK_HASH="$(sha256sum /workdir/openwrt/package/custom/luci-app-fm350/rust/Cargo.lock | cut -c1-16)"
+          LOCK_HASH="$(sha256sum "$CARGO_LOCK" | cut -c1-16)"
           echo "cargo_lock_hash=${LOCK_HASH}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo dependencies for luci-app-fm350
@@ -376,6 +485,7 @@ jobs:
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/out"
           TARGET_DIR="bin/targets/mediatek/filogic"
+          rm -rf "$OUT"
           mkdir -p "$OUT"
 
           case "${{ matrix.device }}" in
@@ -399,37 +509,71 @@ jobs:
           done
           cp -f .config "$OUT/build.config"
 
-          if ! find "$OUT" -maxdepth 1 -type f \( -name '*sysupgrade*' -o -name '*.itb' -o -name '*.bin' \) | grep -q .; then
-            echo "ERROR: no firmware image produced for $PROFILE" >&2
+          if ! find "$OUT" -maxdepth 1 -type f -name '*sysupgrade*' | grep -q .; then
+            echo "ERROR: no *sysupgrade* firmware image produced for $PROFILE" >&2
+            ls -la "$TARGET_DIR"
+            exit 1
+          fi
+          if [ "${{ matrix.device }}" = "rax3000m-emmc" ] && ! find "$OUT" -maxdepth 1 -type f -name '*emmc-gpt.bin' | grep -q .; then
+            echo "ERROR: expected *emmc-gpt.bin artifact missing for rax3000m-emmc" >&2
             ls -la "$TARGET_DIR"
             exit 1
           fi
 
           (
             cd "$OUT"
-            sha256sum ./* > SHA256SUMS
+            sha256sum -- * > /tmp/SHA256SUMS
+            mv /tmp/SHA256SUMS "$OUT/SHA256SUMS"
           )
 
-          TIMESTAMP="$(date +'%Y%m%d-%H%M')"
-          echo "timestamp=$TIMESTAMP" >> "$GITHUB_OUTPUT"
           echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v5
         with:
-          name: MeekuWrt-${{ matrix.device }}-${{ steps.collect.outputs.timestamp }}
+          name: MeekuWrt-${{ matrix.device }}-${{ needs.resolve-matrix.outputs.build_timestamp }}
           path: out/
           if-no-files-found: error
           retention-days: 7
 
+  publish-release:
+    name: Publish Release (${{ matrix.device }})
+    needs: [resolve-matrix, build]
+    if: ${{ always() && !cancelled() && needs.resolve-matrix.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'failure') && inputs.publish_release }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJson(needs.resolve-matrix.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download build artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          name: MeekuWrt-${{ matrix.device }}-${{ needs.resolve-matrix.outputs.build_timestamp }}
+          path: out
+
       - name: Publish GitHub Release & prune old releases
-        if: github.event.inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           DEV="${{ matrix.device }}"
-          TAG="${DEV}-${{ steps.collect.outputs.timestamp }}"
+          if [ ! -f out/SHA256SUMS ]; then
+            echo "No build artifacts found for ${DEV} (build likely failed), skipping release."
+            exit 0
+          fi
+
+          chmod +x scripts/release-cleanup.sh
+          TAG="${DEV}-${{ needs.resolve-matrix.outputs.build_timestamp }}"
           SHA="${{ needs.resolve-matrix.outputs.source_sha }}"
 
           case "$DEV" in
@@ -437,16 +581,21 @@ jobs:
               LAYOUT_NOTE="Cudy TR3000 112M 三分区 DHCP U-Boot (NMBM) — 内置 \`luci-app-fm350\` (FM350-GL 5G 模组管理)，使用 \`*sysupgrade.bin\`"
               ;;
             rax3000m-emmc)
-              LAYOUT_NOTE="RAX3000M eMMC 官方 25.12 统一布局 — 从旧布局切换需先刷 \`emmc-gpt.bin\` / \`emmc-preloader.bin\` / \`emmc-bl31-uboot.fip\`，再用 \`*recovery.itb\` 刷入 \`*sysupgrade.itb\`"
+              LAYOUT_NOTE="RAX3000M eMMC 官方 25.12 统一布局 — 从旧布局切换需先刷 \`*emmc-gpt.bin\` / \`*emmc-preloader.bin\` / \`*emmc-bl31-uboot.fip\`，再通过 TFTP/Web 引导 \`*initramfs-recovery.itb\` 后刷入 \`*sysupgrade.itb\`"
               ;;
             netcore-n60-pro-512m)
-              LAYOUT_NOTE="Netcore N60 Pro 2G/512M 硬改无 NMBM 布局 — 推荐 U-Boot2025-WildEdition (移除 NMBM) + 506.5M 全量 UBI，使用 \`*sysupgrade.itb\`"
+              LAYOUT_NOTE="Netcore N60 Pro 2G/512M 硬改无 NMBM 布局 — 推荐 U-Boot2025-WildEdition (移除 NMBM) + 506.5M 全量 UBI，使用 \`*sysupgrade.itb\`。**⚠️ 警告：4K+256 大页闪存硬改板切勿刷入本 Release 附带的 2K+128 \`preloader.bin\`（否则必砖），请仅使用对应的 4K+256 专版 BL2，系统镜像 \`.itb\` 通用！**"
               ;;
             clx-s20p)
               LAYOUT_NOTE="CLX-S20P eMMC 布局（兼容 supergateway,s20p）— 使用 \`*sysupgrade.bin\`"
               ;;
+            *)
+              echo "ERROR: unknown device '$DEV'" >&2
+              exit 1
+              ;;
           esac
 
+          NOTES_FILE="/tmp/release_notes_${DEV}.md"
           {
             echo "## MeekuWrt 25.12 (${DEV})"
             echo ""
@@ -459,11 +608,12 @@ jobs:
             echo '```'
             cat out/SHA256SUMS
             echo '```'
-          } > release_notes.md
+          } > "$NOTES_FILE"
 
           gh release create "$TAG" out/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
-            --notes-file release_notes.md
+            --notes-file "$NOTES_FILE"
+          rm -f "$NOTES_FILE"
 
           ./scripts/release-cleanup.sh "$DEV" 5

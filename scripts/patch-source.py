@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path
 
 
+# 保留 SUPPORTED_DEVICES += netcore,n60-pro 以兼容从以 netcore,n60-pro 为 board_name 的固件升级；
+# 注意：仅适用于 2G/512M 硬改无 NMBM 设备，原厂 128M N60 Pro 切勿混刷。
 N60_PRO_512M_IMAGE_DEF = """
 define Device/netcore_n60-pro-512m
   DEVICE_VENDOR := Netcore
@@ -44,34 +46,70 @@ def require_file(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def write_if_changed(path: Path, original: str, updated: str, label: str) -> bool:
+    if updated == original:
+        print(f"[SKIP] {label}: already up to date ({path})")
+        return False
+    path.write_text(updated, encoding="utf-8")
+    print(f"[APPLIED] {label}: updated ({path})")
+    return True
+
+
 def insert_after_board_case(path: Path, existing_board: str, new_board: str, min_matches: int) -> None:
     text = require_file(path)
-    if new_board in text:
+    if re.search(rf"^[ \t]*{re.escape(new_board)}(?:\|\\|\))", text, flags=re.MULTILINE):
+        print(f"[SKIP] board case {new_board}: already present ({path})")
         return
-    pattern = re.compile(rf"^([ \t]*){re.escape(existing_board)}\|\\$", re.MULTILINE)
+
+    pattern = re.compile(rf"^([ \t]*){re.escape(existing_board)}(\|\\|\))", re.MULTILINE)
     matches = list(pattern.finditer(text))
     if len(matches) < min_matches:
         raise SystemExit(
-            f"ERROR: expected at least {min_matches} '{existing_board}|\\' match(es) in {path}, found {len(matches)}"
+            f"ERROR: expected at least {min_matches} '{existing_board}' case match(es) in {path}, found {len(matches)}"
         )
-    updated = pattern.sub(rf"\1{existing_board}|\\\n\1{new_board}|\\", text)
-    path.write_text(updated, encoding="utf-8")
+
+    def _replace(match: re.Match[str]) -> str:
+        indent, suffix = match.group(1), match.group(2)
+        if suffix == "|\\":
+            return f"{indent}{existing_board}|\\\n{indent}{new_board}|\\"
+        return f"{indent}{existing_board}|\\\n{indent}{new_board})"
+
+    updated = pattern.sub(_replace, text)
+    write_if_changed(path, text, updated, f"board case {new_board}")
+
+
+def verify_upstream_n60_pro_dts(openwrt: Path) -> None:
+    upstream_dts = openwrt / "target/linux/mediatek/dts/mt7986a-netcore-n60-pro.dts"
+    if not upstream_dts.is_file():
+        raise RuntimeError(f"Upstream N60 Pro DTS not found: {upstream_dts}")
+    dts_text = upstream_dts.read_text(encoding="utf-8")
+    if "memory@40000000" not in dts_text:
+        raise RuntimeError(f"Upstream DTS missing expected 'memory@40000000' node: {upstream_dts}")
+    if "partition@580000" not in dts_text:
+        raise RuntimeError(f"Upstream DTS missing expected 'partition@580000' node: {upstream_dts}")
+    if "mediatek,nmbm" in dts_text:
+        raise RuntimeError(f"Upstream DTS unexpectedly contains 'mediatek,nmbm': {upstream_dts}")
+    print(f"[OK] verified upstream DTS anchors ({upstream_dts})")
 
 
 def patch_n60_pro_512m(openwrt: Path, repo: Path) -> None:
+    verify_upstream_n60_pro_dts(openwrt)
+
     src_dts = repo / "dts" / "mt7986a-netcore-n60-pro-512m.dts"
     if not src_dts.is_file():
         raise SystemExit(f"ERROR: source DTS missing: {src_dts}")
     dst_dts = openwrt / "target/linux/mediatek/dts-ext/mt7986a-netcore-n60-pro-512m.dts"
     dst_dts.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_dts, dst_dts)
+    print(f"[APPLIED] copied custom DTS ({dst_dts})")
 
     filogic_ext = openwrt / "target/linux/mediatek/image/filogic-ext.mk"
     mk_text = require_file(filogic_ext)
     if "define Device/netcore_n60-pro-512m" not in mk_text:
-        if not mk_text.endswith("\n"):
-            mk_text += "\n"
-        filogic_ext.write_text(mk_text + N60_PRO_512M_IMAGE_DEF, encoding="utf-8")
+        updated_mk = mk_text + ("" if mk_text.endswith("\n") else "\n") + N60_PRO_512M_IMAGE_DEF
+        write_if_changed(filogic_ext, mk_text, updated_mk, "Device/netcore_n60-pro-512m")
+    else:
+        print(f"[SKIP] Device/netcore_n60-pro-512m: already present ({filogic_ext})")
 
     insert_after_board_case(
         openwrt / "target/linux/mediatek/filogic/base-files/etc/board.d/02_network",
@@ -95,17 +133,45 @@ def patch_n60_pro_512m(openwrt: Path, repo: Path) -> None:
     fix_mac = openwrt / "target/linux/mediatek/filogic/base-files/etc/hotplug.d/net/09-fix-mtwifi-mac"
     if fix_mac.is_file():
         fix_text = fix_mac.read_text(encoding="utf-8")
-        if "netcore,n60-pro|\\" in fix_text and "netcore,n60-pro-512m" not in fix_text:
+        if re.search(r"^[ \t]*netcore,n60-pro(?:\|\\|\))", fix_text, flags=re.MULTILINE):
             insert_after_board_case(fix_mac, "netcore,n60-pro", "netcore,n60-pro-512m", min_matches=1)
+        else:
+            print(f"[SKIP] 09-fix-mtwifi-mac: no netcore,n60-pro branch ({fix_mac})")
+    else:
+        print(f"[SKIP] 09-fix-mtwifi-mac: optional file not present ({fix_mac})")
 
     uboot_mk = openwrt / "package/boot/uboot-mediatek/Makefile"
     uboot_text = require_file(uboot_mk)
-    old_build_dev = "  BUILD_DEVICES:=netcore_n60-pro\n"
-    new_build_dev = "  BUILD_DEVICES:=netcore_n60-pro netcore_n60-pro-512m\n"
-    if new_build_dev not in uboot_text:
-        if old_build_dev not in uboot_text:
-            raise SystemExit(f"ERROR: '{old_build_dev.strip()}' not found in {uboot_mk}")
-        uboot_mk.write_text(uboot_text.replace(old_build_dev, new_build_dev, 1), encoding="utf-8")
+    # 兼容上游 define U-Boot/mt7986_netcore_n60-pro 与 define Package/u-boot-mt7986_netcore_n60-pro 两种块头
+    uboot_block_re = re.compile(
+        r"(define[ \t]+(?:U-Boot/|Package/u-boot-)mt7986_netcore_n60-pro\b[^\n]*\n)(.*?)(^endef\b)",
+        re.MULTILINE | re.DOTALL,
+    )
+    block_match = uboot_block_re.search(uboot_text)
+    if not block_match:
+        raise SystemExit(
+            f"ERROR: U-Boot/Package block for mt7986_netcore_n60-pro not found in {uboot_mk}"
+        )
+    body = block_match.group(2)
+    bdev_re = re.compile(r"^([ \t]*BUILD_DEVICES[ \t]*:?=[ \t]*)(.*)$", re.MULTILINE)
+    bdev_match = bdev_re.search(body)
+    if not bdev_match:
+        raise SystemExit(
+            f"ERROR: BUILD_DEVICES not found inside mt7986_netcore_n60-pro block in {uboot_mk}"
+        )
+    devices = bdev_match.group(2).split()
+    if "netcore_n60-pro-512m" in devices:
+        print(f"[SKIP] uboot BUILD_DEVICES: netcore_n60-pro-512m already present ({uboot_mk})")
+    else:
+        new_body = (
+            body[: bdev_match.start()]
+            + f"{bdev_match.group(1)}{bdev_match.group(2).rstrip()} netcore_n60-pro-512m"
+            + body[bdev_match.end() :]
+        )
+        updated_uboot = (
+            uboot_text[: block_match.start(2)] + new_body + uboot_text[block_match.end(2) :]
+        )
+        write_if_changed(uboot_mk, uboot_text, updated_uboot, "uboot BUILD_DEVICES")
 
 
 def patch_clx_s20p(openwrt: Path) -> None:
@@ -117,39 +183,46 @@ def patch_clx_s20p(openwrt: Path) -> None:
         raise SystemExit(f"ERROR: Device/clx_s20p block not found in {filogic_ext}")
     body = match.group(2)
     if "supergateway,s20p" in body:
+        print(f"[SKIP] Device/clx_s20p SUPPORTED_DEVICES: already present ({filogic_ext})")
         return
-    replacement = match.group(1) + body.rstrip("\n") + "\n  SUPPORTED_DEVICES += supergateway,s20p\n" + match.group(3)
+    replacement = (
+        match.group(1)
+        + body.rstrip("\n")
+        + "\n  SUPPORTED_DEVICES += supergateway,s20p\n"
+        + match.group(3)
+    )
     updated = mk_text[: match.start()] + replacement + mk_text[match.end() :]
-    filogic_ext.write_text(updated, encoding="utf-8")
+    write_if_changed(filogic_ext, mk_text, updated, "Device/clx_s20p SUPPORTED_DEVICES")
 
 
 def patch_config_generate(openwrt: Path) -> None:
     cfg = openwrt / "package/base-files/files/bin/config_generate"
-    text = require_file(cfg)
+    original = require_file(cfg)
+    text = original
 
-    target_ip = 'lan) ipad=${ipaddr:-"192.168.6.1"} ;;'
-    old_ip = 'lan) ipad=${ipaddr:-"192.168.1.1"} ;;'
-    if target_ip not in text:
-        if old_ip not in text:
-            raise SystemExit(f"ERROR: default LAN IP anchor not found in {cfg}")
-        text = text.replace(old_ip, target_ip, 1)
+    ip_re = re.compile(r"""(lan\)\s+ipad=\$\{ipaddr:-)(["'])192\.168\.1\.1\2(\}\s+;;)""")
+    if re.search(r"""lan\)\s+ipad=\$\{ipaddr:-["']192\.168\.6\.1["']\}\s+;;""", text):
+        pass
+    elif ip_re.search(text):
+        text = ip_re.sub(r"\g<1>\g<2>192.168.6.1\g<2>\g<3>", text, count=1)
+    else:
+        raise SystemExit(f"ERROR: default LAN IP anchor not found in {cfg}")
 
-    target_host = "hostname='MeekuWrt'"
-    if target_host not in text:
-        replaced = False
-        for old_host in ("hostname='ImmortalWrt'", "hostname='OpenWrt'"):
-            if old_host in text:
-                text = text.replace(old_host, target_host)
-                replaced = True
-        if not replaced:
-            raise SystemExit(f"ERROR: default hostname anchor not found in {cfg}")
+    host_re = re.compile(r"""(hostname=)(["'])(?:ImmortalWrt|OpenWrt)\2""")
+    if re.search(r"""hostname=["']MeekuWrt["']""", text):
+        pass
+    elif host_re.search(text):
+        text = host_re.sub(r"\g<1>\g<2>MeekuWrt\g<2>", text)
+    else:
+        raise SystemExit(f"ERROR: default hostname anchor not found in {cfg}")
 
-    cfg.write_text(text, encoding="utf-8")
+    write_if_changed(cfg, original, text, "config_generate defaults (IP & hostname)")
 
 
 def patch_wifi_defaults(openwrt: Path) -> None:
     mtwifi_uc = openwrt / "package/mtk/applications/mtwifi-cfg-ucode/files/lib/wifi/mtwifi.uc"
-    uc_text = require_file(mtwifi_uc)
+    original_uc = require_file(mtwifi_uc)
+    uc_text = original_uc
 
     if '"encryption": "none"' not in uc_text and "'encryption': 'none'" not in uc_text:
         raise SystemExit(f"ERROR: expected unencrypted default in {mtwifi_uc}")
@@ -164,7 +237,7 @@ def patch_wifi_defaults(openwrt: Path) -> None:
             if old not in uc_text:
                 raise SystemExit(f"ERROR: WiFi SSID anchor '{old}' not found in {mtwifi_uc}")
             uc_text = uc_text.replace(old, new)
-    mtwifi_uc.write_text(uc_text, encoding="utf-8")
+    write_if_changed(mtwifi_uc, original_uc, uc_text, "mtwifi.uc default SSIDs")
 
     profile_root = openwrt / "package/mtk/drivers/wifi-profile/files"
     if not profile_root.is_dir():
@@ -186,7 +259,8 @@ def patch_wifi_defaults(openwrt: Path) -> None:
         else:
             continue
 
-        content = dat.read_text(encoding="utf-8")
+        original_dat = dat.read_text(encoding="utf-8")
+        content = original_dat
         content, ssid_subs = re.subn(r"^([ \t]*)SSID1=.*$", rf"\1SSID1={ssid}", content, flags=re.MULTILINE)
         if ssid_subs == 0:
             raise SystemExit(f"ERROR: SSID1= not found in {dat}")
@@ -194,8 +268,9 @@ def patch_wifi_defaults(openwrt: Path) -> None:
         content, enc_subs = re.subn(r"^([ \t]*)EncrypType=.*$", r"\1EncrypType=NONE", content, flags=re.MULTILINE)
         if auth_subs == 0 or enc_subs == 0:
             raise SystemExit(f"ERROR: AuthMode/EncrypType not found in {dat}")
-        dat.write_text(content, encoding="utf-8")
+        write_if_changed(dat, original_dat, content, f"wifi-profile {dat.name}")
 
+    # 预期至少覆盖 mt7981 与 mt7986 各一份 2.4G (.b0.dat) 与 5G (.b1.dat)
     if updated_b0 < 2 or updated_b1 < 2:
         raise SystemExit(
             f"ERROR: expected >=2 b0 and >=2 b1 dat files updated, got b0={updated_b0}, b1={updated_b1}"
@@ -204,72 +279,89 @@ def patch_wifi_defaults(openwrt: Path) -> None:
 
 def patch_default_theme(openwrt: Path) -> None:
     luci_light = openwrt / "feeds/luci/collections/luci-light/Makefile"
-    text = require_file(luci_light)
-    if "+luci-theme-vantage" not in text:
-        if "+luci-theme-bootstrap" not in text:
-            raise SystemExit(f"ERROR: +luci-theme-bootstrap not found in {luci_light}")
-        text = text.replace("+luci-theme-bootstrap", "+luci-theme-vantage")
-        text = text.replace("default Bootstrap theme", "Vantage theme")
-        luci_light.write_text(text, encoding="utf-8")
+    original = require_file(luci_light)
+    if "+luci-theme-vantage" in original:
+        print(f"[SKIP] luci-light default theme: already vantage ({luci_light})")
+        return
+    if "+luci-theme-bootstrap" not in original:
+        raise SystemExit(f"ERROR: +luci-theme-bootstrap not found in {luci_light}")
+    updated = original.replace("+luci-theme-bootstrap", "+luci-theme-vantage")
+    updated = updated.replace("default Bootstrap theme", "Vantage theme")
+    write_if_changed(luci_light, original, updated, "luci-light default theme")
 
 
 def patch_ruby_yjit(openwrt: Path) -> None:
     ruby_mk = openwrt / "feeds/packages/lang/ruby/Makefile"
-    text = require_file(ruby_mk)
+    original = require_file(ruby_mk)
     block_re = re.compile(
-        r"(config RUBY_ENABLE_YJIT\b.*?)(^\s*(?:help|endef|endif)\b)",
+        r"(config RUBY_ENABLE_YJIT\b.*?)(^\s*(?:help|config|menu|endmenu|endef|endif)\b)",
         re.MULTILINE | re.DOTALL,
     )
-    match = block_re.search(text)
+    match = block_re.search(original)
     if not match:
         raise SystemExit(f"ERROR: config RUBY_ENABLE_YJIT block not found in {ruby_mk}")
     block = match.group(1)
     patched_block = re.sub(r"^([ \t]*)default[ \t]+y\b.*$", r"\1default n", block, flags=re.MULTILINE)
     if re.search(r"^[ \t]*default[ \t]+y\b", patched_block, flags=re.MULTILINE):
         raise SystemExit(f"ERROR: failed to disable default y in RUBY_ENABLE_YJIT block of {ruby_mk}")
-    updated = text[: match.start(1)] + patched_block + text[match.end(1) :]
-    ruby_mk.write_text(updated, encoding="utf-8")
+    updated = original[: match.start(1)] + patched_block + original[match.end(1) :]
+    write_if_changed(ruby_mk, original, updated, "ruby disable YJIT default")
 
 
 def patch_build_hardening(openwrt: Path) -> None:
     xcrypt_mk = openwrt / "feeds/packages/libs/libxcrypt/Makefile"
-    if xcrypt_mk.is_file():
-        text = xcrypt_mk.read_text(encoding="utf-8")
-        if "--disable-werror" not in text:
-            text = re.sub(
-                r"(CONFIGURE_ARGS[ \t]*\+=[ \t]*)",
-                r"\1--disable-werror ",
-                text,
-            )
-        if "-fcommon" not in text:
-            text = re.sub(
-                r"(TARGET_CFLAGS[ \t]*\+=[ \t]*)",
-                r"\1-fcommon ",
-                text,
-            )
-        xcrypt_mk.write_text(text, encoding="utf-8")
+    if not xcrypt_mk.is_file():
+        print(f"[WARN] libxcrypt Makefile not found, skipping hardening ({xcrypt_mk})")
+    else:
+        original = xcrypt_mk.read_text(encoding="utf-8")
+        additions: list[str] = []
+        if "--disable-werror" not in original:
+            additions.append("CONFIGURE_ARGS += --disable-werror")
+        if "-fcommon" not in original:
+            additions.append("TARGET_CFLAGS += -fcommon")
+        if not additions:
+            print(f"[SKIP] libxcrypt hardening: already applied ({xcrypt_mk})")
+        else:
+            snippet = "\n".join(additions) + "\n"
+            pkg_inc_re = re.compile(r"^[ \t]*include[ \t]+\$\(INCLUDE_DIR\)/package\.mk\b", re.MULTILINE)
+            inc_match = pkg_inc_re.search(original)
+            if inc_match:
+                updated = original[: inc_match.start()] + snippet + "\n" + original[inc_match.start() :]
+            else:
+                updated = original + ("" if original.endswith("\n") else "\n") + snippet
+            write_if_changed(xcrypt_mk, original, updated, "libxcrypt hardening")
 
     rust_mk = openwrt / "feeds/packages/lang/rust/Makefile"
-    if rust_mk.is_file():
-        text = rust_mk.read_text(encoding="utf-8")
-        if "download-ci-llvm=true" in text:
-            rust_mk.write_text(
-                text.replace("download-ci-llvm=true", "download-ci-llvm=false"),
-                encoding="utf-8",
-            )
+    if not rust_mk.is_file():
+        print(f"[WARN] rust Makefile not found, skipping download-ci-llvm patch ({rust_mk})")
+    else:
+        original = rust_mk.read_text(encoding="utf-8")
+        updated = original.replace("download-ci-llvm=true", "download-ci-llvm=false")
+        write_if_changed(rust_mk, original, updated, "rust disable download-ci-llvm")
 
 
 def patch_openclash_core_makefile(openwrt: Path) -> None:
     """Fix double-expanded $$CORE_ARCH in OpenClash Build/Compile recipe."""
     oc_mk = openwrt / "package/custom/luci-app-openclash/Makefile"
     if not oc_mk.is_file():
+        print(f"[SKIP] OpenClash Makefile not present (device likely skips OpenClash): {oc_mk}")
         return
-    text = oc_mk.read_text(encoding="utf-8")
+    original = oc_mk.read_text(encoding="utf-8")
+    compile_re = re.compile(
+        r"(define[ \t]+Build/Compile\b[^\n]*\n)(.*?)(^endef\b)",
+        re.MULTILINE | re.DOTALL,
+    )
+    match = compile_re.search(original)
+    if not match:
+        print(f"[SKIP] OpenClash Build/Compile block not found ({oc_mk})")
+        return
+
+    body = match.group(2)
     # Build/Compile is evaluated twice inside OpenWrt's Build/DefaultTargets,
     # so $$CORE_ARCH turns into ORE_ARCH unless escaped as $$$$CORE_ARCH.
-    updated = re.sub(r"(?<!\$)\$\$CORE_ARCH", "$$$$CORE_ARCH", text)
-    if updated != text:
-        oc_mk.write_text(updated, encoding="utf-8")
+    patched_body = re.sub(r"(?<!\$)\$\$(\{?CORE_ARCH\}?)", r"$$$$\1", body)
+    updated = original[: match.start(2)] + patched_body + original[match.end(2) :]
+    write_if_changed(oc_mk, original, updated, "OpenClash Build/Compile CORE_ARCH escape")
 
 
 def main() -> None:

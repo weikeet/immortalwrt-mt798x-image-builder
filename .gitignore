@@ -63,10 +63,17 @@ bin/
 *.tar.gz
 *.tar.xz
 *.tar.zst
+*.tzst
 *.zip
 *.manifest
 *.buildinfo
 sha256sums
+SHA256SUMS
+release_notes.md
+
+# Python bytecode
+__pycache__/
+*.py[cod]
 
 # Temporary & patch reject files
 *.log
