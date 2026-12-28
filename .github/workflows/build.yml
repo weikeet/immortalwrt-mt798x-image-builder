@@ -391,10 +391,10 @@ jobs:
         working-directory: /workdir/openwrt
         run: |
           set -euo pipefail
-          grep -qE '\$\((tools|toolchain)/stamp-compile\)' Makefile
+          grep -qE ':.*\$\((tools|toolchain)/stamp-compile\)' Makefile
           sed -i -E 's/[ \t]+\$\((tools|toolchain)\/stamp-compile\)//g' Makefile
-          if grep -qE '\$\((tools|toolchain)/stamp-compile\)' Makefile; then
-            echo "ERROR: failed to remove tools/toolchain stamp-compile from Makefile" >&2
+          if grep -qE ':.*\$\((tools|toolchain)/stamp-compile\)' Makefile; then
+            echo "ERROR: failed to remove tools/toolchain stamp-compile prerequisites from Makefile" >&2
             exit 1
           fi
 
