@@ -139,6 +139,7 @@ require_enabled CONFIG_KERNEL_DEBUG_INFO_BTF
 require_enabled CONFIG_KERNEL_CGROUPS
 require_enabled CONFIG_KERNEL_CGROUP_BPF
 require_enabled CONFIG_KERNEL_NET_NS
+require_enabled CONFIG_KERNEL_FTRACE
 require_enabled CONFIG_KERNEL_FUNCTION_TRACER
 require_enabled CONFIG_KERNEL_DYNAMIC_FTRACE
 require_enabled CONFIG_PACKAGE_honk
@@ -147,6 +148,7 @@ require_enabled CONFIG_PACKAGE_kmod-sched-core
 require_enabled CONFIG_PACKAGE_kmod-sched-bpf
 require_enabled CONFIG_PACKAGE_kmod-veth
 require_enabled CONFIG_PACKAGE_kmod-nft-queue
+require_enabled CONFIG_PACKAGE_kmod-nfnetlink-queue
 require_enabled CONFIG_PACKAGE_v2ray-geoip
 require_enabled CONFIG_PACKAGE_v2ray-geosite
 require_enabled CONFIG_PACKAGE_luci-theme-vantage

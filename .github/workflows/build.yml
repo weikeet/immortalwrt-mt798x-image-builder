@@ -153,8 +153,10 @@ jobs:
           CONFIG_KERNEL_DEBUG_INFO_BTF=y
           EOF
           make defconfig
+          grep -qx 'CONFIG_DWARVES=y' .config
 
           make tools/install -j"$(nproc)" || make tools/install -j1 V=s
+          staging_dir/host/bin/pahole --version
           make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
           echo "built=true" >> "$GITHUB_OUTPUT"
 
@@ -199,6 +201,9 @@ jobs:
 
           tar -I zstdmt -cf "$ASSET_NAME" staging_dir/host* staging_dir/tool*
 
+          gh release upload toolchain-cache "$ASSET_NAME" --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f "$ASSET_NAME"
+
           OLD_ASSETS="$(gh release view toolchain-cache --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null \
             | grep "^${CACHE_PREFIX}-" | grep -vx "$ASSET_NAME" || true)"
           if [ -n "$OLD_ASSETS" ]; then
@@ -207,9 +212,6 @@ jobs:
               gh release delete-asset toolchain-cache "$old_file" --repo "$GITHUB_REPOSITORY" -y || true
             done <<< "$OLD_ASSETS"
           fi
-
-          gh release upload toolchain-cache "$ASSET_NAME" --repo "$GITHUB_REPOSITORY" --clobber
-          rm -f "$ASSET_NAME"
 
   build:
     name: Build (${{ matrix.device }})
