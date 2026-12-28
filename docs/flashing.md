@@ -36,7 +36,7 @@
 
 - **布局区分（严禁混刷）**：Cudy TR3000 v1 存在 3 种互不兼容布局——① 原厂 64M（`.bin`）、② 官方 `ubootmod` 122M（`.itb`）、③ 三分区 DHCP U-Boot 112M/122M（`mtkuboot` + NMBM）。**本固件仅适用于三分区 DHCP U-Boot 112M 布局**，直接刷写 `*cudy_tr3000-v1-mtkuboot-squashfs-sysupgrade.bin`。
 - **新批次闪存提醒**：2025 年底起部分新批次更换了 SPI-NAND 颗粒，刷机前请确认你的 U-Boot 支持该批次闪存。
-- **FM350-GL 模组说明**：内置 [LianXia233/luci-app-fm350](https://github.com/LianXia233/luci-app-fm350)（入口：`网络 → Mobile Network → FM350-GL`）。默认 AT 串口 `/dev/ttyUSB1` 及首次开机自动创建 `fm350` / `fm350v6` 接口均来自上游 `luci-app-fm350` 默认实现，如实机端口不同请在页面调整。
+- **FM350-GL 模组说明**：内置 [LianXia233/luci-app-fm350](https://github.com/LianXia233/luci-app-fm350)（独立顶级入口：`移动网络 → FM350-GL`）。默认 AT 串口 `/dev/ttyUSB1` 及首次开机自动创建 `fm350` / `fm350v6` 接口均来自上游 `luci-app-fm350` 默认实现，如实机端口不同请在页面调整。已内置 `coreutils-timeout`、`adb`、`socat` 支持 `modexec` 与模组 SSH 转发，并移除了其他非 FM350 4G/5G 模组驱动与拨号协议包（如 `qmi`/`mbim`/`ncm`/`usb-modeswitch`/`luci-proto-*`）。
 
 ### 4. 超级路由 CLX-S20P（`clx-s20p`）
 

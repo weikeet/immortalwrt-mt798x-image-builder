@@ -36,7 +36,7 @@
 | **MTK WiFi 管理 & Turbo ACC（HNAT）** | ✅ | ✅ |
 | **TTYD 网页终端 & UPnP** | ✅ | ✅ |
 | **Tailscale / Bandix 流量监控 / Lucky** | ❌ | ✅ |
-| **USB 4G/5G 拨号与 FM350-GL 管理** | ✅ | ❌ |
+| **FM350-GL 5G 模组管理（含 modexec / SSH 转发）** | ✅ | ❌ |
 | **Docker / Samba / KSMBD** | ❌ | ❌（eMMC 机型仅预装常用磁盘工具，不自动挂载 `/opt`） |
 
 完整包配置见 [configs/](configs/)。注意事项：

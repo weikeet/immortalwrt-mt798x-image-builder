@@ -197,11 +197,30 @@ else
   require_disabled CONFIG_PACKAGE_tailscale
   require_disabled CONFIG_PACKAGE_bandix
   require_disabled CONFIG_PACKAGE_lucky
+  require_disabled CONFIG_PACKAGE_kmod-usb-net-qmi-wwan
+  require_disabled CONFIG_PACKAGE_kmod-usb-net-cdc-mbim
+  require_disabled CONFIG_PACKAGE_kmod-usb-net-cdc-ncm
+  require_disabled CONFIG_PACKAGE_uqmi
+  require_disabled CONFIG_PACKAGE_umbim
+  require_disabled CONFIG_PACKAGE_comgt-ncm
+  require_disabled CONFIG_PACKAGE_wwan
+  require_disabled CONFIG_PACKAGE_usb-modeswitch
+  require_disabled CONFIG_PACKAGE_luci-proto-qmi
+  require_disabled CONFIG_PACKAGE_luci-proto-ncm
+  require_disabled CONFIG_PACKAGE_luci-proto-mbim
+  require_disabled CONFIG_PACKAGE_luci-proto-3g
   require_enabled CONFIG_PACKAGE_luci-app-fm350
+  require_enabled CONFIG_PACKAGE_rpcd-mod-ucode
+  require_enabled CONFIG_PACKAGE_ucode-mod-socket
+  require_enabled CONFIG_PACKAGE_ip-full
+  require_enabled CONFIG_PACKAGE_odhcp6c
+  require_enabled CONFIG_PACKAGE_kmod-usb3
   require_enabled CONFIG_PACKAGE_kmod-usb-serial-option
+  require_enabled CONFIG_PACKAGE_kmod-usb-acm
   require_enabled CONFIG_PACKAGE_kmod-usb-net-rndis
-  require_enabled CONFIG_PACKAGE_kmod-usb-net-qmi-wwan
-  require_enabled CONFIG_PACKAGE_luci-proto-qmi
+  require_enabled CONFIG_PACKAGE_coreutils-timeout
+  require_enabled CONFIG_PACKAGE_adb
+  require_enabled CONFIG_PACKAGE_socat
 fi
 
 if [ "$DEVICE" = "netcore-n60-pro-512m" ]; then

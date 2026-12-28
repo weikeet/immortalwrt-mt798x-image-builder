@@ -364,6 +364,133 @@ def patch_openclash_core_makefile(openwrt: Path) -> None:
     write_if_changed(oc_mk, original, updated, "OpenClash Build/Compile CORE_ARCH escape")
 
 
+def patch_fm350(openwrt: Path) -> None:
+    """Apply idempotent hotfixes to luci-app-fm350 (scripts, conffiles/keep.d, uci_batch)."""
+    fm350_dir = openwrt / "package/custom/luci-app-fm350"
+    if not fm350_dir.is_dir():
+        print(f"[SKIP] luci-app-fm350 not present (device likely skips FM350): {fm350_dir}")
+        return
+
+    fm350_mk = fm350_dir / "Makefile"
+    if not fm350_mk.is_file():
+        print(f"[WARN] luci-app-fm350 Makefile not found: {fm350_mk}")
+    else:
+        original_mk = fm350_mk.read_text(encoding="utf-8")
+        text = original_mk
+
+        # a. 修复 postinst/prerm 中 $$$${IPKG_INSTROOT} 过度转义，并为 prerm 补 PKG_UPGRADE 保护
+        for script_name in ("postinst", "prerm"):
+            block_re = re.compile(
+                rf"(define[ \t]+Package/\$\(PKG_NAME\)/{script_name}\b[^\n]*\n)(.*?)(^endef\b)",
+                re.MULTILINE | re.DOTALL,
+            )
+            m = block_re.search(text)
+            if not m:
+                print(f"[WARN] luci-app-fm350 {script_name} block not found ({fm350_mk})")
+                continue
+            body = m.group(2)
+            if '[ -n "$$$${IPKG_INSTROOT}" ]' in body:
+                new_body = body.replace('[ -n "$$$${IPKG_INSTROOT}" ]', '[ -n "$${IPKG_INSTROOT}" ]')
+            elif '[ -n "$${IPKG_INSTROOT}" ]' in body:
+                new_body = body
+            else:
+                print(f"[WARN] luci-app-fm350 {script_name} IPKG_INSTROOT anchor not found ({fm350_mk})")
+                new_body = body
+
+            if script_name == "prerm" and "PKG_UPGRADE" not in new_body:
+                anchor = '[ -n "$${IPKG_INSTROOT}" ] || {\n'
+                if anchor in new_body:
+                    new_body = new_body.replace(
+                        anchor,
+                        anchor + '\t[ "$${PKG_UPGRADE}" = "1" ] && exit 0\n',
+                        1,
+                    )
+                else:
+                    print(f"[WARN] luci-app-fm350 prerm upgrade-guard anchor not found ({fm350_mk})")
+
+            if new_body != body:
+                text = text[: m.start(2)] + new_body + text[m.end(2) :]
+
+        # b. 补齐 Package/$(PKG_NAME)/conffiles（APK 单包升级与配置保护）
+        if (
+            "define Package/$(PKG_NAME)/conffiles" not in text
+            and "define Package/luci-app-fm350/conffiles" not in text
+        ):
+            install_re = re.compile(r"^define[ \t]+Package/\$\(PKG_NAME\)/install\b", re.MULTILINE)
+            install_match = install_re.search(text)
+            conffiles_block = (
+                "define Package/$(PKG_NAME)/conffiles\n"
+                "/etc/config/fm350\n"
+                "/etc/fm350/\n"
+                "/etc/fm350-lan-dns.bak\n"
+                "endef\n\n"
+            )
+            if install_match:
+                text = text[: install_match.start()] + conffiles_block + text[install_match.start() :]
+            else:
+                print(f"[WARN] luci-app-fm350 install block not found for conffiles ({fm350_mk})")
+
+        # c. 在 install 中写入 /lib/upgrade/keep.d/luci-app-fm350（sysupgrade 保留运行期备份与密钥）
+        if "/lib/upgrade/keep.d" not in text:
+            install_block_re = re.compile(
+                r"(define[ \t]+Package/\$\(PKG_NAME\)/install\b[^\n]*\n)(.*?)(^endef\b)",
+                re.MULTILINE | re.DOTALL,
+            )
+            im = install_block_re.search(text)
+            rust_install_line = "\t$(INSTALL_BIN) $(RUST_OUT) $(1)/usr/sbin/$(RUST_BIN)"
+            if im and rust_install_line in im.group(2):
+                keepd_snippet = (
+                    rust_install_line
+                    + "\n\n"
+                    + "\t# 保留运行期生成的 IMEI 备份、SSH 密钥与 LAN DNS 回滚备份\n"
+                    + "\t$(INSTALL_DIR) $(1)/lib/upgrade/keep.d\n"
+                    + "\tprintf '/etc/fm350/\\n/etc/fm350-lan-dns.bak\\n' > $(1)/lib/upgrade/keep.d/$(PKG_NAME)"
+                )
+                new_install_body = im.group(2).replace(rust_install_line, keepd_snippet, 1)
+                text = text[: im.start(2)] + new_install_body + text[im.end(2) :]
+            else:
+                print(f"[WARN] luci-app-fm350 install RUST_OUT anchor not found for keep.d ({fm350_mk})")
+
+        write_if_changed(fm350_mk, original_mk, text, "luci-app-fm350 Makefile hotfix")
+
+    # d. 修复 rust/src/net/iface.rs 中 uci_batch 双拼 `uci -q` 导致遗留 IPv6 选项永不删除的 Bug
+    iface_rs = fm350_dir / "rust/src/net/iface.rs"
+    if not iface_rs.is_file():
+        print(f"[WARN] luci-app-fm350 iface.rs not found: {iface_rs}")
+    else:
+        original_rs = iface_rs.read_text(encoding="utf-8")
+        stale_loop_re = re.compile(
+            r'(for stale in \["reqaddress", "reqprefix", "peerdns", "extendprefix"\]\s*\{)(.*?)(\n[ \t]*\})',
+            re.DOTALL,
+        )
+        sm = stale_loop_re.search(original_rs)
+        if not sm:
+            print(f"[WARN] luci-app-fm350 stale IPv6 loop anchor not found ({iface_rs})")
+        else:
+            loop_body = sm.group(2)
+            bad_call = (
+                'cmds.push(format!(\n'
+                '                "uci -q delete network.{}.{} 2>/dev/null || true",'
+            )
+            good_call = (
+                'shell_cmds.push(format!(\n'
+                '                "uci -q delete network.{}.{} 2>/dev/null || true",'
+            )
+            if good_call in loop_body:
+                print(f"[SKIP] luci-app-fm350 iface.rs stale IPv6 delete: already patched ({iface_rs})")
+            elif bad_call in loop_body:
+                updated_rs = (
+                    original_rs[: sm.start(2)]
+                    + loop_body.replace(bad_call, good_call, 1)
+                    + original_rs[sm.end(2) :]
+                )
+                write_if_changed(
+                    iface_rs, original_rs, updated_rs, "luci-app-fm350 iface.rs stale IPv6 delete"
+                )
+            else:
+                print(f"[WARN] luci-app-fm350 stale IPv6 push anchor not found ({iface_rs})")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Apply MeekuWrt source patches.")
     parser.add_argument("--openwrt-dir", required=True, type=Path, help="Path to OpenWrt source tree")
@@ -381,6 +508,7 @@ def main() -> None:
     patch_ruby_yjit(openwrt)
     patch_build_hardening(openwrt)
     patch_openclash_core_makefile(openwrt)
+    patch_fm350(openwrt)
 
     print("All MeekuWrt source patches applied successfully.")
 

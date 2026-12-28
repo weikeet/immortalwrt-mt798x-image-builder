@@ -465,6 +465,33 @@ jobs:
           restore-keys: |
             cargo-fm350-cudy-tr3000-112m-
 
+      - name: Prebuild fm350d Rust backend
+        if: matrix.device == 'cudy-tr3000-112m'
+        run: |
+          set -euo pipefail
+          FM350_RUST_DIR="/workdir/openwrt/package/custom/luci-app-fm350/rust"
+          rustc --version
+          cargo --version
+          SYSROOT="$(rustc --print sysroot)"
+          HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
+          RUST_LLD="${SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"
+          if [ ! -x "$RUST_LLD" ]; then
+            echo "ERROR: rust-lld not found at ${RUST_LLD}" >&2
+            exit 1
+          fi
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$RUST_LLD" \
+            cargo build --locked --release \
+              --target aarch64-unknown-linux-musl \
+              --manifest-path "${FM350_RUST_DIR}/Cargo.toml"
+          BIN="${FM350_RUST_DIR}/target/aarch64-unknown-linux-musl/release/fm350d"
+          [ -s "$BIN" ] || { echo "ERROR: prebuilt fm350d missing: $BIN" >&2; exit 1; }
+          FILE_INFO="$(file "$BIN")"
+          echo "Prebuilt fm350d: $FILE_INFO"
+          echo "$FILE_INFO" | grep -qiE 'aarch64|ARM aarch64'
+          echo "$FILE_INFO" | grep -qi 'statically linked'
+          cp -f "$BIN" /workdir/fm350d-prebuilt
+          echo "FM350_PREBUILT_BIN=/workdir/fm350d-prebuilt" >> "$GITHUB_ENV"
+
       - name: Compile firmware
         working-directory: /workdir/openwrt
         run: |
